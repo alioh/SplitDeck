@@ -175,7 +175,7 @@ Adding a player or using **Close all** also returns to the grid. Closing the foc
 | Control | What it does |
 |---|---|
 | ⏸ / ▶ | Pause or play. You can also **click the picture** to pause or play (a short ▶ / ❚❚ symbol shows in the middle). On a touch screen a tap shows the controls instead. |
-| **● LIVE** | Shown on live streams. Red when you are watching live, grey when you are behind (for example after a pause). Click it to jump to the live point. Resuming after a pause continues from where you paused. |
+| **● LIVE** | Shown on live streams. Red when you are watching live, grey when you are behind (for example after a pause). Click it to jump to the live point. Resuming after a pause continues from where you paused. **Live streams are kept live:** a player that falls behind by itself (buffering, a slow connection) is sent back to the live point within a few seconds. If you paused it or moved its seek bar, it stays where you put it until you press **LIVE** or **L**, or catch up. |
 | Speaker and slider | Mute and volume for this player only. The volume slider slides out of the speaker button when you hover over it (on touch screens it is always shown). |
 | **Solo** | Hear only this player; everything else is muted. Click again to unmute the rest. |
 | Seek bar | For recorded videos it shows time played and length; drag to seek. **Hover over it to see the time at that point**, and while dragging it shows the time you will jump to. For live streams it covers the part you can rewind: drag back to watch an earlier moment, forward to catch up. It shows how far behind live you are (for example *-0:38*), or **LIVE**, and keeps updating while paused, so you can move back or forward before you press play. It also appears in YouTube's own player when the stream allows rewinding. |
@@ -562,6 +562,7 @@ SplitDeck/
 | No sound | Players after the first start muted. Use a player's speaker, **Unmute all**, or **Solo**. Browsers may also block sound until you click the page. |
 | A YouTube video shows YouTube's overlays | YouTube's own player is the default. For a player without them, choose **⚙ → Player → Clean player**. |
 | Captions button missing | The video has no captions. |
+| A live stream skips forward now and then | It fell behind while buffering and was sent back to live. If it happens often, the connection is too slow for all the players: lower the quality or close some. |
 | A live stream shows *Stream stalled or offline* | It stopped sending video and two automatic reconnects did not help. Press **⟳** to try again; adding a new link replaces it. |
 | Sound turns "robotic" a few seconds after a stream starts | Fixed: hls.js used to announce the audio as HE-AAC in Chrome-based browsers. If it comes back after updating hls.js, see the comment above `new Hls(` in `public/app.js`. |
 | A Facebook link shows "Video unavailable" | The video is private, removed or not public. The embedded player can only show public videos. |

@@ -298,8 +298,9 @@ function createTile(url, opts = {}) {
   };
   t.seek.onchange = () => {
     const to = (t.live ? t.winStart : 0) + (t.seek.value / 1000) * t.dur;
+    if (t.live) holdBehind(t);
     if (t.video) t.video.currentTime = to;
-    if (t.iframe) ytCmd(t, 'seekTo', [to, true]);
+    if (t.iframe) { ytCmd(t, 'seekTo', [to, true]); if (t.ytIng) t.ytIng += to - t.ytCur; t.ytCur = to; }
     t.seeking = false;
     if (!t.seek.matches(':hover')) tip.hidden = true;
   };
@@ -357,7 +358,8 @@ async function load(t, direct = false) {
   updateChatBtn(t);
   t.el.querySelector('[data-a=cc]').hidden = !t.captions.length; t.el.querySelector('[data-a=cc]').classList.remove('on');
   t.ttl.innerHTML = `${t.live ? '<span class="live">LIVE</span> ' : ''}<small>${esc(prettySource(t.source))}</small>${esc(t.title)}`;
-  t.paused = false; setPlayIcon(t); t.ytDur = 0; t.ytCur = 0;
+  t.paused = false; setPlayIcon(t); t.ytDur = 0; t.ytCur = 0; t.ytEnd = 0; t.ytStart = 0; t.ytState = -1; t.ytIng = 0; t.ytBase = Infinity;
+  t.hold = false; t.lateSince = 0;
   try {
     if (data.type === 'youtube') mountYoutube(t, data.id);
     else if (data.type === 'embed') mountEmbed(t, data.url);
@@ -384,10 +386,15 @@ const fmt = (sec) => {
 // live: "-1:05" behind the live point, or "LIVE" at it
 const liveOffset = (sec) => (sec < 3 ? 'LIVE' : '-' + fmt(sec));
 // for a live stream: the part that can be rewound, from the oldest kept point to the live point
-// YouTube's own player stops reporting while paused, so the live point is estimated from the time since the pause
-const ytLiveEnd = (t) => Math.max(t.ytDur || 0, t.ytCur || 0, t.paused && t.pausedAt ? t.pausedDur + (Date.now() - t.pausedAt) / 1000 : 0);
+// YouTube's own player: its "duration" and "seekableEnd" go stale for minutes, so being late is measured with
+// ingestionTime, the moment YouTube received the picture now showing. Its age at live (ytBase, the smallest seen) is
+// the stream's normal delay; anything above that is late. While paused or buffering the age grows with the clock.
+const ytAge = (t) => (t.ytState === 1 ? t.ytIngAt : Date.now()) / 1000 - t.ytIng;
+const ytLate = (t) => Math.max(0, ytAge(t) - t.ytBase);
+const ytLiveEnd = (t) => (t.ytIng ? (t.ytCur || 0) + ytLate(t)
+  : Math.max(t.ytDur || 0, t.ytCur || 0, t.paused && t.pausedAt ? t.pausedDur + (Date.now() - t.pausedAt) / 1000 : 0));
 function liveWindow(t) {
-  if (t.iframe) return t.ytDvr && t.ytDur > 5 ? { start: 0, end: ytLiveEnd(t) } : null;
+  if (t.iframe) return t.ytDvr && t.ytDur > 5 ? { start: t.ytStart || 0, end: ytLiveEnd(t) } : null;
   const v = t.video; if (!v || t.mpegts) return null; // FLV keeps catching up to live, so it cannot be rewound
   let start = Infinity, end = 0;
   [v.seekable, v.buffered].forEach((r) => { if (r.length) { start = Math.min(start, r.start(0)); end = Math.max(end, r.end(r.length - 1)); } });
@@ -472,6 +479,8 @@ function mountVideo(t, data, i = 0) {
   const prog = () => updateProgress(t, v.currentTime, v.duration);
   v.addEventListener('timeupdate', prog); v.addEventListener('durationchange', prog);
   t.liveBtn.hidden = !t.live;
+  // paused from outside the page's buttons (a media key, the system's player): the user's choice too
+  v.addEventListener('pause', () => { if (t.live && t.video === v && !v.ended && !document.hidden) holdBehind(t); });
   ['timeupdate', 'pause', 'play'].forEach((ev) => v.addEventListener(ev, () => liveState(t)));
   v.addEventListener('ended', () => setStatus(t, 'err', t.live ? 'Stream ended' : 'Finished'));
   applyAudio(t);
@@ -540,6 +549,15 @@ function mountYoutube(t, id) {
       const vt = d.info.videoData.title;
       if (vt && vt !== t.title) { t.title = vt; t.ttl.innerHTML = `${t.live ? '<span class="live">LIVE</span> ' : ''}<small>${esc(prettySource(t.source))}</small>${esc(vt)}`; save(); }
       updateChatBtn(t);
+    }
+    const ps = d.info && d.info.progressState;
+    if (d.info && d.info.playerState !== undefined) {
+      t.ytState = d.info.playerState;
+      if (t.ytState === 2 && t.live && !document.hidden) holdBehind(t);
+    }
+    if (ps) {
+      t.ytEnd = ps.seekableEnd || 0; t.ytStart = ps.seekableStart || 0; t.ytHead = !!ps.isAtLiveHead;
+      if (ps.ingestionTime) { t.ytIng = ps.ingestionTime; t.ytIngAt = Date.now(); if (t.ytState === 1) t.ytBase = Math.min(t.ytBase, ytAge(t)); }
     }
     if (d.info && (d.info.duration !== undefined || d.info.currentTime !== undefined)) {
       if (d.info.duration !== undefined) t.ytDur = d.info.duration;
@@ -612,20 +630,52 @@ function liveLag(t) {
   [v.seekable, v.buffered].forEach((r) => { if (r.length) edge = Math.max(edge, r.end(r.length - 1)); });
   return edge ? edge - v.currentTime : 0;
 }
+// how many seconds behind still counts as live (streams arrive in pieces, so a small gap is normal)
+function liveLimit(t) {
+  if (t.iframe) return t.ytHead ? 15 : 10; // its jumps to live land up to ~10s apart; ytHead: YouTube says it is at live
+  if (!t.hls) return t.mpegts ? 5 : 30; // the browser's own HLS player sits well behind the end of the list
+  const l = t.hls.levels && t.hls.levels[t.hls.currentLevel];
+  return Math.max(5, 1.5 * ((l && l.details && l.details.targetduration) || 0));
+}
 function liveState(t) {
   if (!t.liveBtn || t.liveBtn.hidden) return;
-  const behind = (t.video ? t.video.paused : t.paused) || liveLag(t) > (t.iframe ? 15 : 5);
+  const behind = (t.video ? t.video.paused : t.paused) || liveLag(t) > liveLimit(t);
   t.liveBtn.classList.toggle('behind', behind);
   t.liveBtn.title = behind ? 'Behind live: click to go to the live point' : 'You are watching live';
 }
+// Keep live streams live. After buffering, a player goes on from where it stopped and stays late for good, so every
+// second each live player is checked and sent back to the live point when it is late for 3 seconds.
+// Not when the user chose to be behind (paused, or moved the seek bar): that is t.hold, until they are at live again.
+function holdBehind(t) { t.hold = true; t.holdAt = Date.now(); }
+function keepLive(t) {
+  if (!t.live || t.paused || t.seeking || (t.video ? t.video.paused : !t.iframe || !t.ytIng || t.ytBase === Infinity || t.ytState === 2)) { t.lateSince = 0; return; }
+  const now = Date.now();
+  if (liveLag(t) <= liveLimit(t)) {
+    t.lateSince = 0;
+    if (t.hold && now - t.holdAt > 5000) t.hold = false; // back at live (the wait lets a seek take effect first)
+    if (t.backAt && now - t.backAt > 30000) t.backTries = 0;
+    return;
+  }
+  if (t.hold) { t.lateSince = 0; return; }
+  // sent to live twice and YouTube says it is there: this is the stream's normal delay now
+  if (t.iframe && t.backTries === 2 && t.ytState === 1 && t.ytHead && now - t.backAt > 5000 && now - t.backAt < 15000) { t.ytBase = ytAge(t); t.lateSince = 0; return; }
+  if (!t.lateSince) t.lateSince = now;
+  // time to settle after each jump; when jumping does not help (stream down), try only once a minute
+  if (now - t.lateSince < 3000 || now - (t.backAt || 0) < (t.backTries > 2 ? 60000 : 15000)) return;
+  t.backTries = (t.backTries || 0) + 1; t.backAt = now; t.lateSince = 0;
+  // the clean player reconnects by itself when stuck (see mountVideo); YouTube's player is reloaded after 2 useless jumps
+  if (t.iframe && t.backTries === 3) load(t); else goLive(t);
+}
 setInterval(() => tiles.forEach((t) => {
+  keepLive(t);
   if (!t.live || !t.paused) return;
   if (t.video) updateProgress(t, t.video.currentTime, t.video.duration);
   else if (t.iframe) updateProgress(t, t.ytCur || 0, t.ytDur || 0);
   liveState(t);
 }), 1000);
 function goLive(t) {
-  if (t.iframe) return ytCmd(t, 'seekTo', [(t.ytDur || 0) + 3600, true]); // past the end lands on the live point
+  t.hold = false; t.lateSince = 0; t.backAt = Date.now();
+  if (t.iframe) return ytCmd(t, 'seekTo', [(t.ytEnd || t.ytDur || 0) + 3600, true]); // past the end lands on the live point
   const v = t.video; if (!v) return;
   try {
     if (t.mpegts) { t.mpegts.unload(); t.mpegts.load(); return; } // FLV: reconnecting is the reliable way back to live
@@ -665,6 +715,7 @@ function action(t, a) {
     }
     case 'play':
       t.paused = !t.paused;
+      if (t.live) holdBehind(t); // a pause, and going on from it, is the user's choice to be behind
       if (t.paused) { t.pausedDur = Math.max(t.ytDur || 0, t.ytCur || 0); t.pausedAt = Date.now(); }
       if (t.video) t.paused ? t.video.pause() : t.video.play().catch(() => {});
       if (t.iframe) ytCmd(t, t.paused ? 'pauseVideo' : 'playVideo');
