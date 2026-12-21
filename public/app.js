@@ -706,7 +706,7 @@ function action(t, a) {
       if (t.video && t.video.webkitEnterFullscreen) return t.video.webkitEnterFullscreen();
       return;
     case 'mute':
-      t.muted = !t.muted; if (!t.muted && t.vol === 0) t.vol = 0.6;
+      t.muted = !t.muted && t.vol > 0; if (!t.muted && t.vol === 0) t.vol = 0.6; // turned down to silent counts as muted here
       applyAudio(t); applyAudioUI(t); return save();
     case 'solo': {
       const alreadySolo = !t.muted && tiles.every((o) => o === t || o.muted);
@@ -1187,10 +1187,18 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '/' ) { e.preventDefault(); setImmersive(false); input.focus(); }
   // single-letter shortcuts: not while typing somewhere, and not with Ctrl/Cmd/Alt (so Ctrl+R still reloads the page)
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
-  // + and - change the volume (held down they keep going): the picked player, or every player with sound on
-  const step = { '+': 1, '=': 1, '-': -1, '_': -1 }[e.key];
-  if (step) { e.preventDefault(); return nudgeVolume(step * 0.1); }
+  const field = e.target.closest && e.target.closest('input, textarea, select, [contenteditable]');
+  // + / - or Page Up / Page Down change the volume of the picked player, or of every player that is not muted;
+  // held down they go straight to full / silent. (They also work after using a slider; an open panel keeps Page Up / Down
+  // for scrolling while the mouse is over it.)
+  const step = { '+': 1, '=': 1, PageUp: 1, '-': -1, '_': -1, PageDown: -1 }[e.key];
+  if (step && (!field || field.type === 'range') && !(e.key.startsWith('Page') && document.querySelector('.livepanel:not([hidden]):hover'))) {
+    e.preventDefault();
+    if (!e.repeat) { volHeld = false; return nudgeVolume(step * 0.1); }
+    if (!volHeld) { volHeld = true; nudgeVolume(step); }
+    return;
+  }
+  if (field) return;
   if (e.repeat) return;
   const k = e.key.toLowerCase();
   if (k === '?') { e.preventDefault(); return openHelp(helpEl.hidden); }
@@ -1235,6 +1243,7 @@ function pick(t) {
   pickT = setTimeout(unpick, 2000);
 }
 function unpick() { clearTimeout(pickT); if (picked) picked.box.classList.remove('picked'); picked = null; }
+let volHeld = false; // the key now held down has already gone to full / silent
 function nudgeVolume(d) {
   let list;
   if (picked && tiles.includes(picked)) {
@@ -1243,18 +1252,17 @@ function nudgeVolume(d) {
     if (picked.muted && d > 0) { picked.muted = false; picked.vol = 0; } // + on a muted player turns it on from silent
   } else {
     if (picked) unpick();
-    list = tiles.filter((t) => !t.muted && t.vol > 0);
+    list = tiles.filter((t) => !t.muted);
     if (!list.length) return toast(tiles.length ? 'Every player is muted' : 'No players yet');
   }
   list.forEach((t) => {
     if (t.muted) return;
     t.vol = Math.round(Math.min(1, Math.max(0, t.vol + d)) * 10) / 10;
-    if (t.vol === 0) t.muted = true;
     applyAudio(t); applyAudioUI(t);
   });
   save();
   const v = list.length === 1 ? (list[0].muted ? 'muted' : Math.round(list[0].vol * 100) + '%') : null;
-  toast(v ? 'Player ' + (tiles.indexOf(list[0]) + 1) + ' volume: ' + v : 'Volume ' + (d > 0 ? 'up' : 'down') + ' for ' + list.length + ' players');
+  toast(v ? 'Player ' + (tiles.indexOf(list[0]) + 1) + ' volume: ' + v : 'Volume ' + (d >= 1 ? '100%' : d <= -1 ? '0%' : d > 0 ? 'up' : 'down') + ' for ' + list.length + ' players');
 }
 const topbar = $('#topbar');
 // the bar comes down only when the mouse rests at the very top edge for a moment, so passing over it on the
