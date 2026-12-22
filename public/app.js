@@ -358,6 +358,7 @@ async function load(t, direct = false) {
   updateChatBtn(t);
   t.el.querySelector('[data-a=cc]').hidden = !t.captions.length; t.el.querySelector('[data-a=cc]').classList.remove('on');
   t.ttl.innerHTML = `${t.live ? '<span class="live">LIVE</span> ' : ''}<small>${esc(prettySource(t.source))}</small>${esc(t.title)}`;
+  learnChannel(t);
   t.paused = false; setPlayIcon(t); t.ytDur = 0; t.ytCur = 0; t.ytEnd = 0; t.ytStart = 0; t.ytState = -1; t.ytIng = 0; t.ytBase = Infinity;
   t.hold = false; t.lateSince = 0;
   try {
@@ -545,6 +546,7 @@ function mountYoutube(t, id) {
     if (d.info && d.info.videoData && d.info.videoData.isLive !== undefined) {
       t.live = !!d.info.videoData.isLive; t.liveBtn.hidden = !t.live; t.ytDvr = t.live && d.info.videoData.allowLiveDvr !== false;
       if (d.info.videoData.video_id) t.vid = d.info.videoData.video_id;
+      learnChannel(t);
       // the embed is resolved without asking yt-dlp, so the real title comes from the player itself
       const vt = d.info.videoData.title;
       if (vt && vt !== t.title) { t.title = vt; t.ttl.innerHTML = `${t.live ? '<span class="live">LIVE</span> ' : ''}<small>${esc(prettySource(t.source))}</small>${esc(vt)}`; save(); }
@@ -894,6 +896,10 @@ function renderCfg(t) {
     { label: 'Clean player', on: !isYt, fn: () => { t.pref = 'clean'; t.triedDirect = false; load(t); } },
     { label: "YouTube's own player", on: isYt, fn: () => { t.pref = 'embed'; load(t); } },
   ]);
+  if (t.channel) {
+    const on = isFollowed(t.channel);
+    sec('Tell me when ' + (nameOf(t.channel)) + ' is live', [{ label: '★ Following', on, fn: () => { if (!on) followAdd(t.channel, true); } }, { label: 'Not following', on: !on, fn: () => { if (on) followRemove(t.channel); } }]);
+  }
   if (!m.children.length) m.innerHTML = '<div class="cfgt">No options for this stream</div>';
 }
 document.addEventListener('mousedown', (e) => tiles.forEach((t) => { if (t.menu && !t.menu.contains(e.target) && !e.target.closest('[data-a=cfg]')) closeCfg(t); }));
@@ -1117,16 +1123,17 @@ function replaceTile(t, u) {
   t.url = u; t.title = u; t.pref = ''; t.triedDirect = false; t.ended = false; t.stallTries = 0;
   t.el.querySelector('.lnk').href = /^https?:\/\//i.test(u) ? u : 'https://' + u;
   t.ttl.textContent = u;
+  t.channel = null; t.chanVid = '';
   load(t); save();
 }
 function addUrl(u) {
   if (focusId !== null) exitFocus(); // so the new player is visible
   const old = tiles.find((o) => o.ended);
-  if (old) { replaceTile(old, u); toast('Replaced a stream that had ended'); return true; }
+  if (old) { replaceTile(old, u); toast('Replaced a stream that had ended'); followTile(old); return true; }
   if (tiles.length >= MAX) { toast(`Maximum ${MAX} players`); return false; }
   // the first player gets sound; later ones start muted so streams don't talk over each other
-  createTile(u, { muted: tiles.some((o) => !o.muted) });
-  save();
+  const t = createTile(u, { muted: tiles.some((o) => !o.muted) });
+  save(); followTile(t);
   return true;
 }
 form.addEventListener('submit', async (e) => {
@@ -1308,10 +1315,17 @@ function ensureList(kind, site, apply) {
 function renderLiveCtl() {
   const site = live.site;
   if (site === 'following') {
-    liveCtl.innerHTML = '<div class="fsites">' + FOLLOW_SITES.map(([k, n]) => '<button type="button" data-k="' + k + '"' + (follow.off.includes(k) ? '' : ' class="on"') + '>' + n + '</button>').join('') + '</div>' +
-      '<div class="hint">Live channels you follow, from the accounts saved under 🔑 Sign-ins. Checked every 2 minutes while SplitDeck is open.</div>' +
+    liveCtl.innerHTML = '<form class="srch"><input type="text" placeholder="Follow a channel: paste its link…"><button>Follow</button></form>' +
+      '<div class="hint">Every stream you add is followed by itself. ✕ unfollows it. Checked every 2 minutes while SplitDeck is open.</div>' +
       '<label class="fnotify"><input type="checkbox"' + (follow.notify ? ' checked' : '') + '> Tell me when someone goes live</label>' +
-      '<div class="hint">Twitch and TikTok are not included: they block this from outside their own sites.</div>';
+      '<div class="hint">Also show who I follow on:</div><div class="fsites">' + FOLLOW_SITES.map(([k, n]) => '<button type="button" data-k="' + k + '"' + (follow.off.includes(k) ? '' : ' class="on"') + '>' + n + '</button>').join('') + '<span class="hint">(needs 🔑 Sign-ins)</span></div>';
+    liveCtl.querySelector('form').onsubmit = (e) => {
+      e.preventDefault();
+      const inp = liveCtl.querySelector('form input'), ch = channelOf(inp.value.trim());
+      if (!ch) return toast('Paste a channel link from YouTube, Twitch, Kick or TikTok');
+      if (isFollowed(ch)) toast('You already follow ' + nameOf(ch)); else followAdd(ch, true);
+      inp.value = '';
+    };
     // a platform switched off is hidden here and left out of the background check
     liveCtl.querySelectorAll('.fsites button').forEach((b) => { b.onclick = () => {
       const k = b.dataset.k;
@@ -1481,9 +1495,157 @@ async function loadLive() {
     appendItems(data.items); afterPage(data, my);
   } catch (e) { msg('err', 'Could not load: ' + esc(e.message)); }
 }
+/* ---------------- followed streams: every stream the user adds is remembered here and checked for being live ---------------- */
+const SITE_NAMES = { youtube: 'YouTube', twitch: 'Twitch', kick: 'Kick', tiktok: 'TikTok' }, MAX_FOLLOW = 100;
+// the channel behind a link: { site, id, key }, or null when the link does not name one (a video, a file, another site)
+function channelOf(link) {
+  let u; try { u = new URL(/^https?:\/\//i.test(link) ? link : 'https://' + link); } catch { return null; }
+  const host = u.hostname.toLowerCase().replace(/^(www|m)\./, '');
+  let p; try { p = decodeURIComponent(u.pathname).split('/').filter(Boolean); } catch { return null; }
+  const make = (site, id) => ({ site, id, key: site + ':' + id });
+  if (host === 'youtube.com') {
+    if (/^@./.test(p[0] || '')) return make('youtube', p[0].toLowerCase());
+    return p[0] === 'channel' && /^UC[\w-]{22}$/.test(p[1] || '') ? make('youtube', 'channel/' + p[1]) : (p[0] === 'c' || p[0] === 'user') && p[1] ? make('youtube', p[0] + '/' + p[1].toLowerCase()) : null;
+  }
+  if (host === 'twitch.tv') return p.length === 1 && /^\w{2,30}$/.test(p[0]) && !/^(directory|videos|settings|downloads|search)$/i.test(p[0]) ? make('twitch', p[0].toLowerCase()) : null;
+  if (host === 'kick.com') return p.length === 1 && /^[\w-]{1,60}$/.test(p[0]) && !/^(browse|categories|following|video|search)$/i.test(p[0]) ? make('kick', p[0].toLowerCase()) : null;
+  if (host === 'tiktok.com') return /^@[\w.-]+$/.test(p[0] || '') && (p.length === 1 || p[1] === 'live') ? make('tiktok', p[0].slice(1).toLowerCase()) : null;
+  return null;
+}
+// other sites: the link itself is followed, except files and one-time broadcasts, which never come back
+function otherChannel(link) {
+  let u; try { u = new URL(/^https?:\/\//i.test(link) ? link : 'https://' + link); } catch { return null; }
+  if (/\.(m3u8|flv|mp4|webm|mpd|ts)$/i.test(u.pathname) || u.href.length > 500) return null;
+  if (/(^|\.)(youtube\.com|youtu\.be|twitch\.tv|kick\.com|tiktok\.com|x\.com|twitter\.com|facebook\.com|fb\.watch|fb\.com|instagram\.com)$/i.test(u.hostname)) return null;
+  return { site: 'other', id: u.href, key: 'other:' + u.href, name: u.hostname.replace(/^www\./, '') + (u.pathname.length > 1 ? u.pathname : '') };
+}
+const channelUrl = (c) => ({ youtube: 'https://www.youtube.com/' + c.id + '/live', twitch: 'https://www.twitch.tv/' + c.id, kick: 'https://kick.com/' + c.id, tiktok: 'https://www.tiktok.com/@' + c.id + '/live' }[c.site] || c.id);
+const watchUrl = (c) => (follow.status[c.key] || {}).url || channelUrl(c);
+const nameOf = (c) => (follow.list.find((x) => x.key === c.key) || c).name || c.name || c.id.replace(/^(channel|c|user)\//, '');
+const isFollowed = (c) => !!c && follow.list.some((x) => x.key === c.key);
+const siteLabel = (site) => SITE_NAMES[site] || 'the web';
+function storeFollows() { try { localStorage.setItem('splitdeck.follows', JSON.stringify({ list: follow.list, skip: follow.skip })); } catch {} }
+function readFollows() {
+  let d = null; try { d = JSON.parse(localStorage.getItem('splitdeck.follows') || 'null'); } catch {}
+  follow.list = ((d && d.list) || []).filter((c) => c && c.key && c.site && c.id); follow.skip = (d && d.skip) || [];
+  return !!d;
+}
+// byUser: chosen with a button, so it also undoes an earlier unfollow and always answers
+function followAdd(ch, byUser) {
+  if (isFollowed(ch) || (!byUser && follow.skip.includes(ch.key))) return;
+  if (follow.list.length >= MAX_FOLLOW) { toast('You can follow up to ' + MAX_FOLLOW + ' channels. Unfollow some under Live → Following.'); return; }
+  follow.skip = follow.skip.filter((k) => k !== ch.key);
+  follow.list.push({ site: ch.site, id: ch.id, key: ch.key, name: ch.name || '' });
+  storeFollows(); renderFollowed();
+  if (byUser !== undefined) toast('Following ' + nameOf(ch) + '. You will be told when they are live.');
+  followCheck([ch]).catch(() => {});
+}
+function followRemove(ch) {
+  const name = nameOf(ch);
+  follow.list = follow.list.filter((c) => c.key !== ch.key);
+  follow.skip = follow.skip.filter((k) => k !== ch.key).concat(ch.key).slice(-300); // adding the stream again does not follow it again
+  delete follow.status[ch.key];
+  storeFollows(); renderFollowed(); followBadge(); toast('Unfollowed ' + name);
+}
+// a player the user just added: follow its channel (a YouTube video names it only once it is known to be live).
+// quiet: players that were open before streams were followed
+function followTile(t, quiet) {
+  t.wantFollow = quiet ? 'quiet' : 'yes';
+  t.channel = channelOf(t.url);
+  if (t.channel) { t.wantFollow = ''; followAdd(t.channel, quiet ? undefined : false); }
+  else learnChannel(t);
+}
+async function learnChannel(t) {
+  if (!t.channel) t.channel = channelOf(t.url);
+  if (!t.live) return;
+  if (!t.channel) {
+    if (t.vid && t.chanVid !== t.vid && /youtu/i.test(t.url)) {
+      const vid = t.chanVid = t.vid;
+      try {
+        const d = await (await fetch('/api/channel-of?v=' + encodeURIComponent(vid))).json();
+        if (t.chanVid !== vid || !d.id) return;
+        t.channel = channelOf('https://www.youtube.com/' + d.id); if (t.channel) t.channel.name = d.name;
+      } catch { t.chanVid = ''; return; }
+    } else if (!t.vid) t.channel = otherChannel(t.url);
+  }
+  if (!t.channel || !t.wantFollow || !tiles.includes(t)) return;
+  const quiet = t.wantFollow === 'quiet'; t.wantFollow = '';
+  followAdd(t.channel, quiet ? undefined : false);
+}
+// ask the server which followed channels are live (all of them, or only some)
+async function followCheck(some) {
+  const list = some || follow.list.slice(); if (!list.length) return followBadge();
+  const r = await fetch('/api/channels', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ list: list.map((c) => ({ site: c.site, id: c.id })) }) });
+  const d = await r.json(); if (!r.ok) throw new Error(d.error || 'failed');
+  const fresh = []; let renamed = false;
+  list.forEach((c, i) => {
+    const s = d.items[i], saved = follow.list.find((x) => x.key === c.key);
+    if (!s || !saved) return;
+    const was = follow.status[c.key];
+    if (s.error) { if (!was) follow.status[c.key] = { error: s.error }; return; } // could not ask: keep what was known
+    follow.status[c.key] = s;
+    if (s.name && s.name !== saved.name) { saved.name = s.name; renamed = true; }
+    if (s.live && !(was && was.live)) fresh.push({ url: watchUrl(c), name: nameOf(c), site: c.site, key: c.key, title: s.title });
+  });
+  if (renamed) storeFollows();
+  followBadge(); renderFollowed(); announce(fresh);
+}
+const isPlaying = (it) => tiles.some((t) => !t.ended && ((it.key && t.channel && t.channel.key === it.key) || t.url === it.url || (t.vid && it.url.includes('v=' + t.vid))));
+// "… is live" notes with a Watch button; not for what is already playing, and not twice within 10 minutes
+function announce(items) {
+  const now = Date.now();
+  items = items.filter((it) => !isPlaying(it) && !(now - follow.told[it.key || it.url] < 600000) && !(now - follow.told[it.url] < 600000));
+  items.forEach((it) => { follow.told[it.url] = now; if (it.key) follow.told[it.key] = now; });
+  if (!follow.notify || !items.length) return;
+  if (items.length > 3) {
+    return liveNote('<b>' + items.length + ' channels you follow are live</b><small>' + esc(items.map((it) => it.name).join(', ')) + '</small>', 'Show', () => { setImmersive(false); showFollowing(); });
+  }
+  items.forEach((it) => liveNote('<b>' + esc(it.name) + ' is live on ' + siteLabel(it.site) + '</b>' + (it.title ? '<small>' + esc(it.title) + '</small>' : ''), 'Watch', () => addUrl(it.url)));
+}
+const notesEl = document.createElement('div'); notesEl.className = 'livenotes';
+['click', 'dblclick', 'pointerup'].forEach((ev) => notesEl.addEventListener(ev, (e) => e.stopPropagation())); // not a click on the player behind
+const placeNotes = () => (document.fullscreenElement && document.fullscreenElement !== document.documentElement ? document.fullscreenElement : document.body).appendChild(notesEl);
+document.addEventListener('fullscreenchange', placeNotes); placeNotes();
+function liveNote(html, label, fn) {
+  const el = document.createElement('div'); el.className = 'livenote';
+  el.innerHTML = '<div class="lntext">' + html + '</div><button class="lngo">' + label + '</button><button class="lnx" title="Dismiss">✕</button>';
+  let timer; const arm = () => { clearTimeout(timer); timer = setTimeout(() => el.remove(), 15000); };
+  el.onmouseenter = () => clearTimeout(timer); el.onmouseleave = arm; arm();
+  el.querySelector('.lngo').onclick = () => {
+    el.remove();
+    if (document.fullscreenElement && document.fullscreenElement !== document.documentElement) document.exitFullscreen().catch(() => {}); // so the new player is visible
+    fn();
+  };
+  el.querySelector('.lnx').onclick = () => el.remove();
+  notesEl.appendChild(el);
+}
+function showFollowing() {
+  live.site = 'following'; document.querySelectorAll('#liveTabs button').forEach((b) => b.classList.toggle('on', b.dataset.site === 'following'));
+  openLive(true);
+}
+// the list at the top of the Following tab: live ones first
+function renderFollowed() {
+  const box = follow.box; if (!box || !box.isConnected) return;
+  box.innerHTML = '<div class="lsec">Streams you added</div>';
+  if (!follow.list.length) { box.insertAdjacentHTML('beforeend', '<div class="fmsg">Nothing here yet. Add a live stream, or paste a channel link above.</div>'); return; }
+  const st = (c) => follow.status[c.key] || {};
+  [...follow.list].sort((a, b) => !!st(b).live - !!st(a).live || (st(b).viewers || 0) - (st(a).viewers || 0) || nameOf(a).localeCompare(nameOf(b))).forEach((c) => {
+    const s = st(c), site = SITE_NAMES[c.site] || 'Other site';
+    const state = s.live ? site : site + ' · ' + (s.found === false ? 'channel not found' : s.error ? 'could not check' : follow.status[c.key] ? 'offline' : 'checking…');
+    const row = liveRow({ url: watchUrl(c), title: s.live && s.title ? s.title : nameOf(c), channel: s.live ? nameOf(c) + ' · ' + site : state, viewers: s.live ? s.viewers : null, category: s.live ? s.category : '', thumb: s.thumb, isLive: s.live }, 'std');
+    if (!s.live) { row.classList.add('off'); row.onclick = null; }
+    if (isPlaying({ key: c.key, url: watchUrl(c) })) row.classList.add('added');
+    const x = document.createElement('button'); x.className = 'unf'; x.textContent = '✕'; x.title = 'Unfollow ' + nameOf(c);
+    x.onclick = (e) => { e.stopPropagation(); followRemove(c); };
+    row.appendChild(x); box.appendChild(row);
+  });
+}
+window.addEventListener('storage', (e) => { if (e.key === 'splitdeck.follows') { readFollows(); renderFollowed(); followBadge(); } }); // changed in another tab
+
 /* ---------------- following: who is live on the user's own accounts (needs their sign-ins) ---------------- */
 const FOLLOW_SITES = [['youtube', 'YouTube'], ['kick', 'Kick']]; // Twitch and TikTok block this from outside their own sites
-const follow = { notify: true, known: {}, off: [] };
+const follow = { notify: true, known: {}, off: [], list: [], skip: [], status: {}, told: {}, box: null };
+const hadFollows = readFollows();
 try { follow.notify = localStorage.getItem('splitdeck.follownotify') !== '0'; follow.off = JSON.parse(localStorage.getItem('splitdeck.followoff') || '[]'); } catch {}
 const savedSignin = (site) => (signinAllowed && (loadSignins()[site] || {}).header) || '';
 async function fetchFollowing(site) {
@@ -1500,31 +1662,31 @@ const canFollow = (site) => !follow.off.includes(site) && !!savedSignin(site);
 // remember who is live per site; on later checks, announce the ones that just went live
 function noteLive(site, items) {
   const prev = follow.known[site], now = new Set(items.map((it) => it.url));
-  if (prev && follow.notify) {
-    const fresh = items.filter((it) => !prev.has(it.url)), name = FOLLOW_SITES.find((s) => s[0] === site)[1];
-    if (fresh.length === 1) toast(fresh[0].channel + ' is live on ' + name);
-    else if (fresh.length > 1) toast(fresh.length + ' channels you follow went live on ' + name);
-  }
+  if (prev) announce(items.filter((it) => !prev.has(it.url) && !isFollowed(channelOf(it.url))).map((it) => ({ url: it.url, name: it.channel, site })));
   follow.known[site] = now;
   followBadge();
 }
 function followBadge() {
-  const n = Object.values(follow.known).reduce((a, s) => a + s.size, 0), b = $('#liveBadge');
+  const urls = new Set(Object.values(follow.known).flatMap((s) => [...s]).map((u) => u.toLowerCase())); // a channel can be in both lists
+  follow.list.forEach((c) => { const s = follow.status[c.key]; if (s && s.live) urls.add(watchUrl(c).toLowerCase()); });
+  const n = urls.size, b = $('#liveBadge');
   b.textContent = n; b.hidden = !n; b.title = n + ' followed channel' + (n === 1 ? ' is' : 's are') + ' live';
 }
-function followPoll() {
+async function followPoll() {
+  await followCheck().catch(() => {}); // first, so a channel in both lists is announced once
   FOLLOW_SITES.forEach(([s]) => { if (canFollow(s)) followOne(s).then((d) => { if (d) noteLive(s, d.live || []); }).catch(() => {}); });
 }
 
 function loadFollowing(my) {
   liveList.innerHTML = '';
-  if (!signinAllowed) { liveList.innerHTML = '<div class="lmsg">Sign-ins are turned off on this SplitDeck, so there is nothing to follow.</div>'; return; }
+  follow.box = document.createElement('div'); liveList.appendChild(follow.box);
+  renderFollowed(); followCheck().catch(() => {});
+  if (!signinAllowed) return; // no sign-ins here, so no lists from the user's accounts
   const vbox = document.createElement('div'); // YouTube's latest videos go last, after every site's live list
   const shown = FOLLOW_SITES.filter(([s]) => !follow.off.includes(s));
-  if (!shown.length) { liveList.innerHTML = '<div class="lmsg">Every platform is switched off. Pick one above.</div>'; return; }
   shown.forEach(([s, name]) => {
     const box = document.createElement('div'); liveList.appendChild(box);
-    const head = '<div class="lsec">' + name + (s === 'youtube' ? ' · Live now' : '') + '</div>';
+    const head = '<div class="lsec">Your ' + name + ' account</div>';
     const line = (html, cls) => box.insertAdjacentHTML('beforeend', '<div class="fmsg' + (cls ? ' ' + cls : '') + '">' + html + '</div>');
     if (!canFollow(s)) {
       box.innerHTML = head; line('Add your ' + name + ' sign-in to see who is live. <button class="clink">Open Sign-ins</button>');
@@ -1757,7 +1919,7 @@ try {
   if (saved) {
     Object.assign(layoutPref, saved.layoutPref || {});
     Object.assign(ratioStore, saved.ratioStore || {});
-    (saved.tiles || []).slice(0, MAX).forEach((x) => createTile(x.url, x));
+    (saved.tiles || []).slice(0, MAX).forEach((x) => { const t = createTile(x.url, x); if (!hadFollows) followTile(t, true); });
   }
   ['splitdeck.v1', 'splitdeck.saved', 'splitdeck.prefs'].forEach((k) => localStorage.removeItem(k));
   sessionStorage.removeItem('splitdeck.session');

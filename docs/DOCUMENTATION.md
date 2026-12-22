@@ -306,22 +306,33 @@ There is a **★ Following** tab, then one tab per site.
 
 ### Following
 
-Shows who you follow that is live right now, using the sign-ins saved under **🔑 Sign-ins** ([section 6c](#6c-sign-ins-for-restricted-streams)):
+**Every live stream you add is followed by itself.** SplitDeck remembers its channel in this browser, checks whether it is live, and tells you. No sign-in is needed.
+
+| Site | What is followed |
+|---|---|
+| YouTube | The channel of a live stream, or a channel link such as `youtube.com/@name/live`. Recorded videos are not followed. |
+| Twitch, Kick, TikTok | The channel, even if it is offline when you add it. |
+| Other sites | The link itself, if it was live. These are checked every 10 minutes. Direct video files, X, Facebook and Instagram links are not followed. |
+
+- **Streams you added** lists them, live ones first. Click a live one to watch it.
+- **To unfollow**, click **✕** on the row, or pick **⚙ → Not following** in its player. It then stays unfollowed, even if you add the stream again.
+- **To follow again**, or to follow a channel without opening it, paste its link in the box at the top and press **Follow** (or use **⚙ → ★ Following** in its player).
+- Closing a player does not unfollow its channel. You can follow up to 100.
+
+While SplitDeck is open, it checks every 2 minutes, even with the panel closed. When someone goes live, a note appears for 15 seconds with a **Watch** button (*"… is live on Twitch"*). When you open SplitDeck, it also tells you who is live already. Channels that are already playing are not announced. The **Live** button shows how many are live. Untick **Tell me when someone goes live** to turn the notes off. Nothing is checked while SplitDeck is closed.
+
+**Your accounts.** With a sign-in saved under **🔑 Sign-ins** ([section 6c](#6c-sign-ins-for-restricted-streams)), the tab also shows who you follow there:
 
 | Site | What it shows | Notes |
 |---|---|---|
 | YouTube | Live streams from your subscriptions, then **Latest videos** from your subscriptions feed | Slowest to load (several seconds). Checked at most every 3 minutes. |
 | Kick | Followed channels that are live | Needs the `session_token` cookie in the sign-in. |
 
-Twitch and TikTok are not included: both block follow lists for requests from outside their own sites.
+Twitch and TikTok do not share your account's follow list outside their own sites, so add those channels yourself.
 
-The platform buttons at the top (**YouTube**, **Kick**) choose which platforms are shown; click one to switch it off or on. A platform that is switched off is also left out of the background check and the notes. The choice is remembered.
+The **YouTube** and **Kick** buttons switch these account lists on or off, including their background check and notes. If a site says it did not accept your sign-in, it has probably expired: paste a fresh one.
 
-A site without a sign-in shows an **Open Sign-ins** link. If a site says it did not accept your sign-in, it has probably expired: paste a fresh one.
-
-While SplitDeck is open, it checks again every 2 minutes, even with the panel closed. The **Live** button shows how many followed channels are live, and a short note appears when someone goes live (*"… is live on Kick"*). Untick **Tell me when someone goes live** to turn the notes off. Nothing is checked while SplitDeck is closed.
-
-These lists come from each site's own, unofficial web endpoints. A site can change them at any time, and then that site's section shows an error until SplitDeck is updated.
+All of this uses each site's own, unofficial web pages. A site can change them at any time, and its channels then show *could not check* until SplitDeck is updated.
 
 ### Twitch, Kick and YouTube
 
@@ -382,6 +393,7 @@ SplitDeck remembers your session in the browser's `localStorage`:
 | `splitdeck.signin` | Sign-ins saved under **🔑 Sign-ins**. |
 | `splitdeck.capstyle` | Caption style. |
 | `splitdeck.ytcapsize` | Caption size in YouTube's own player. |
+| `splitdeck.follows` | The streams you follow, and the ones you unfollowed. |
 | `splitdeck.follownotify` | Whether to show a note when a followed channel goes live. |
 | `splitdeck.followoff` | Platforms switched off in the Following tab. |
 

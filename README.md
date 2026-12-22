@@ -18,7 +18,7 @@ Works with YouTube, TikTok LIVE, Twitch, Kick, X and Facebook (best effort), and
 - Show a stream's chat in a floating window when you want it (Twitch, Kick, YouTube live).
 - A built-in "Live now" browser with search, language and category filters.
 - A link finder: paste a web page and list the `.m3u8`, `.mp4` and `.flv` links in its source.
-- A Following tab: see who you follow is live on YouTube and Kick, plus YouTube's latest videos, with a note when someone goes live.
+- A Following tab: every stream you add is followed, with a note when it goes live again. It can also show who you follow on YouTube and Kick.
 - Your setup is remembered between sessions.
 - Works on phones and tablets, with touch controls.
 

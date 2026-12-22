@@ -321,7 +321,7 @@ async function cached(key, ttl, fn) {
   if (hit && Date.now() - hit.t < ttl) return hit.v;
   const v = await fn();
   liveCache.set(key, { t: Date.now(), v });
-  if (liveCache.size > 400) liveCache.delete(liveCache.keys().next().value);
+  if (liveCache.size > 800) liveCache.delete(liveCache.keys().next().value);
   return v;
 }
 // [code, display name, Twitch language enum (or null), available on Kick]
@@ -549,10 +549,93 @@ async function followYoutube() {
   };
 }
 
-// Twitch and TikTok are not here: both block follow lists for requests from outside their own sites.
+// Twitch and TikTok are not here: both block follow lists for requests from outside their own sites (their channels
+// are checked one by one instead, see "Followed streams" below).
 async function following(site, header) {
   if (site === 'kick') return followKick(header);
   return withSignin('https://www.youtube.com/', header, followYoutube);
+}
+
+// ---------- Followed streams: is each of these channels live? ----------
+// The list is kept in the browser and sent here; none of these checks needs a sign-in. An answer is
+// { live: true|false, ... }, { found: false }, or { error } when the site could not be asked (the app then keeps what it knew).
+const CHANNEL_ID = {
+  twitch: /^\w{2,30}$/, kick: /^[\w-]{1,60}$/, tiktok: /^[\w.-]{1,40}$/,
+  youtube: /^(@[^\/?#&\s]{1,80}|channel\/UC[\w-]{22}|(c|user)\/[^\/?#&\s]{1,80})$/, other: /^https?:\/\/[^\s]{4,500}$/i,
+};
+const CHANNEL_TTL = { twitch: 60000, kick: 90000, tiktok: 90000, youtube: 110000, other: 600000 };
+const unhtml = (s) => String(s || '').replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+async function inPool(list, n, fn) {
+  const out = new Array(list.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; out[k] = await fn(list[k]); } }));
+  return out;
+}
+async function twitchStatus(logins) {
+  const d = await twitchGql(`{ users(logins: ${JSON.stringify(logins)}) { login displayName profileImageURL(width: 150) stream { title viewersCount game { name } previewImageURL(width: 320, height: 180) } } }`);
+  const by = new Map((d.users || []).filter(Boolean).map((u) => [u.login.toLowerCase(), u]));
+  return logins.map((l) => {
+    const u = by.get(l.toLowerCase()); if (!u) return { found: false };
+    const s = u.stream;
+    return { live: !!s, name: u.displayName, thumb: (s && s.previewImageURL) || u.profileImageURL, ...(s ? { title: s.title, viewers: s.viewersCount, category: s.game && s.game.name } : {}) };
+  });
+}
+async function kickStatus(slug) {
+  const c = await curlJson('https://kick.com/api/v2/channels/' + encodeURIComponent(slug));
+  if (!c || !c.slug) { if (c && /not found/i.test(c.message || c.error || '')) return { found: false }; throw new Error('Kick did not answer'); }
+  const s = c.livestream && c.livestream.is_live ? c.livestream : null, k = s && kickItem({ ...s, channel: { slug: c.slug, user: c.user } });
+  return { live: !!s, name: (c.user && c.user.username) || c.slug, thumb: (k && k.thumb) || (c.user && c.user.profile_pic) || '', ...(k ? { title: k.title, viewers: k.viewers, category: k.category } : {}) };
+}
+async function tiktokFollowStatus(user) {
+  const s = await tiktokStatus(user); // an unknown user and a refused request look the same here, so neither counts as "not found"
+  if (!s.found) throw new Error('TikTok did not answer');
+  return { live: s.live, name: s.channel, title: s.title, viewers: s.live ? s.viewers : undefined, thumb: s.thumb };
+}
+// a channel's /live page is its current live stream, or the plain channel page when it is not live
+async function youtubeStatus(id) {
+  const r = await fetch('https://www.youtube.com/' + encodeURI(id) + '/live', { headers: { 'User-Agent': UA, 'Accept-Language': 'en', Cookie: 'SOCS=CAI' }, signal: AbortSignal.timeout(20000) });
+  if (r.status === 404) return { found: false };
+  const h = await r.text(), pick = (re) => unhtml((h.match(re) || [])[1]);
+  const canonical = pick(/<link rel="canonical" href="([^"]+)"/);
+  if (!r.ok || !canonical) throw new Error('YouTube did not answer');
+  const vid = (canonical.match(/[?&]v=([\w-]{11})/) || [])[1];
+  if (!vid || !/"isLiveNow":true/.test(h)) return { live: false, name: vid ? '' : pick(/<meta property="og:title" content="([^"]*)"/), thumb: vid ? '' : pick(/<meta property="og:image" content="([^"]*)"/) };
+  const viewers = +(h.match(/"originalViewCount":"(\d+)"/) || [])[1];
+  return { live: true, url: 'https://www.youtube.com/watch?v=' + vid, title: pick(/<meta name="title" content="([^"]*)"/), viewers: viewers || undefined, thumb: 'https://i.ytimg.com/vi/' + vid + '/mqdefault.jpg' };
+}
+// any other site: yt-dlp opens the link, which is slow, so one at a time and at most every 10 minutes
+let otherQueue = Promise.resolve();
+function otherStatus(u) {
+  const run = async () => {
+    try { return { live: (await ytdlp(['--no-playlist', '--no-warnings', '--playlist-items', '1', '--print', '%(is_live)s', u])).trim().split('\n')[0] === 'True' }; }
+    catch (e) { if (/not (currently )?live|offline|has ended|no video|will begin/i.test(e.message)) return { live: false }; throw e; }
+  };
+  const p = otherQueue.then(run); otherQueue = p.catch(() => {}); return p;
+}
+async function channelStatus(list) {
+  const asked = list.map((c) => ({ site: String(c.site || ''), id: String(c.id || '') }));
+  const out = asked.map((c) => (CHANNEL_ID[c.site] && CHANNEL_ID[c.site].test(c.id) ? null : { error: 'unknown channel' }));
+  const failed = (e) => ({ error: e.message });
+  const tw = asked.map((c, i) => i).filter((i) => !out[i] && asked[i].site === 'twitch');
+  const work = [];
+  if (tw.length) { // Twitch answers for all channels in one request
+    const names = [...new Set(tw.map((i) => asked[i].id.toLowerCase()))].sort();
+    work.push(cached('chtw:' + names.join(','), CHANNEL_TTL.twitch, () => twitchStatus(names))
+      .then((r) => tw.forEach((i) => { out[i] = r[names.indexOf(asked[i].id.toLowerCase())]; }), (e) => tw.forEach((i) => { out[i] = failed(e); })));
+  }
+  const ask = { kick: [4, kickStatus], tiktok: [3, tiktokFollowStatus], youtube: [3, youtubeStatus], other: [1, otherStatus] };
+  for (const [site, [n, fn]] of Object.entries(ask)) {
+    const idx = asked.map((c, i) => i).filter((i) => !out[i] && asked[i].site === site);
+    work.push(inPool(idx, n, async (i) => { out[i] = await cached('ch:' + site + ':' + asked[i].id, CHANNEL_TTL[site], () => fn(asked[i].id)).catch(failed); }));
+  }
+  await Promise.all(work);
+  return out;
+}
+// which channel does a YouTube video belong to? { id: '@name' or 'channel/UC…', name }
+async function youtubeChannelOf(vid) {
+  const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + vid), { headers: { 'User-Agent': UA } });
+  if (!r.ok) throw new Error('YouTube did not name the channel');
+  const o = await r.json(); let id = new URL(o.author_url).pathname.slice(1); try { id = decodeURIComponent(id); } catch {}
+  return { id, name: o.author_name || '' };
 }
 
 function readJson(req, limit = 65536) {
@@ -826,6 +909,22 @@ http.createServer(async (req, res) => {
         // cached per sign-in (by hash), so the background check and the open tab share one lookup
         const key = 'follow:' + site + ':' + crypto.createHash('sha256').update(header).digest('hex');
         return res.end(JSON.stringify(await cached(key, site === 'youtube' ? 180000 : 60000, () => following(site, header))));
+      } catch (e) { res.statusCode = 502; return res.end(JSON.stringify({ error: e.message })); }
+    }
+    if (url.pathname === '/api/channels') { // POST { list: [{ site, id }] }: who of these is live (same order back)
+      res.setHeader('Content-Type', 'application/json');
+      try {
+        if (req.method !== 'POST') { res.statusCode = 405; return res.end(JSON.stringify({ error: 'POST only' })); }
+        const body = await readJson(req);
+        return res.end(JSON.stringify({ items: await channelStatus(Array.isArray(body.list) ? body.list.filter(Boolean).slice(0, 200) : []) }));
+      } catch (e) { res.statusCode = 502; return res.end(JSON.stringify({ error: e.message })); }
+    }
+    if (url.pathname === '/api/channel-of') { // the channel of a YouTube video
+      res.setHeader('Content-Type', 'application/json');
+      const v = url.searchParams.get('v') || '';
+      try {
+        if (!/^[\w-]{11}$/.test(v)) throw new Error('unknown video');
+        return res.end(JSON.stringify(await cached('chof:' + v, 3600000, () => youtubeChannelOf(v))));
       } catch (e) { res.statusCode = 502; return res.end(JSON.stringify({ error: e.message })); }
     }
     if (url.pathname === '/api/categories' || url.pathname === '/api/languages') {
