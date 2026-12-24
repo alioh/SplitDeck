@@ -319,7 +319,7 @@ There is a **★ Following** tab, then one tab per site.
 - **To follow again**, or to follow a channel without opening it, paste its link in the box at the top and press **Follow** (or use **⚙ → ★ Following** in its player).
 - Closing a player does not unfollow its channel. You can follow up to 100.
 
-While SplitDeck is open, it checks every 2 minutes, even with the panel closed. When someone goes live, a note appears for 15 seconds with a **Watch** button (*"… is live on Twitch"*). When you open SplitDeck, it also tells you who is live already. Channels that are already playing are not announced. The **Live** button shows how many are live. Untick **Tell me when someone goes live** to turn the notes off. Nothing is checked while SplitDeck is closed.
+While SplitDeck is open, it checks every 2 minutes, even with the panel closed. When someone goes live, a note appears for 10 seconds with a **Watch** button (**✕** closes it sooner) (*"… is live on Twitch"*). When you open SplitDeck, it also tells you who is live already. Channels that are already playing are not announced. The **Live** button shows how many are live. Untick **Tell me when someone goes live** to turn the notes off. Nothing is checked while SplitDeck is closed.
 
 **Your accounts.** With a sign-in saved under **🔑 Sign-ins** ([section 6c](#6c-sign-ins-for-restricted-streams)), the tab also shows who you follow there:
 

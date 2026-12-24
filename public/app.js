@@ -1609,8 +1609,7 @@ document.addEventListener('fullscreenchange', placeNotes); placeNotes();
 function liveNote(html, label, fn) {
   const el = document.createElement('div'); el.className = 'livenote';
   el.innerHTML = '<div class="lntext">' + html + '</div><button class="lngo">' + label + '</button><button class="lnx" title="Dismiss">✕</button>';
-  let timer; const arm = () => { clearTimeout(timer); timer = setTimeout(() => el.remove(), 15000); };
-  el.onmouseenter = () => clearTimeout(timer); el.onmouseleave = arm; arm();
+  setTimeout(() => el.remove(), 10000); // closes by itself, even with the mouse resting on it
   el.querySelector('.lngo').onclick = () => {
     el.remove();
     if (document.fullscreenElement && document.fullscreenElement !== document.documentElement) document.exitFullscreen().catch(() => {}); // so the new player is visible
