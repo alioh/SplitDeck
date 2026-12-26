@@ -302,7 +302,7 @@ The older method still works: a `cookies.txt` file in the SplitDeck folder (see 
 
 Click **Live** in the top bar to open a panel listing what is live right now. Click any row to add it as a player. A row you added is outlined.
 
-There is a **★ Following** tab, then one tab per site.
+It opens on the **★ Following** tab; the other tabs are one per site.
 
 ### Following
 

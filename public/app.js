@@ -1291,7 +1291,7 @@ function prettySource(s) { return String(s).replace(/(Live|Stream)$/i, '').repla
 
 /* ---------------- live browser ---------------- */
 const liveEl = $('#live'), liveList = $('#liveList'), liveCtl = $('#liveCtl');
-const live = { site: 'twitch', lang: '', qs: { twitch: '', kick: '', youtube: '' }, ttq: '', token: 0, cat: { twitch: '', kick: '', youtube: '' }, catName: { twitch: '', kick: '', youtube: '' }, cats: {}, langs: {}, next: null, loading: false, seen: new Set() };
+const live = { site: 'following', lang: '', qs: { twitch: '', kick: '', youtube: '' }, ttq: '', token: 0, cat: { twitch: '', kick: '', youtube: '' }, catName: { twitch: '', kick: '', youtube: '' }, cats: {}, langs: {}, next: null, loading: false, seen: new Set() };
 try { live.lang = localStorage.getItem('splitdeck.lang') || ''; localStorage.removeItem('splitdeck.tiktok'); } catch {} // the old TikTok watchlist is gone
 const kfmt = (n) => (n == null ? '' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + 'K' : String(n));
 
@@ -1707,7 +1707,7 @@ function loadFollowing(my) {
 }
 
 function openLive(on = true) { liveEl.hidden = !on; if (on) { insEl.hidden = true; signinEl.hidden = true; helpEl.hidden = true; loadLive(); } }
-$('#liveBtn').onclick = (e) => { e.stopPropagation(); openLive(liveEl.hidden); };
+$('#liveBtn').onclick = (e) => { e.stopPropagation(); if (liveEl.hidden) showFollowing(); else openLive(false); };
 $('#liveClose').onclick = () => openLive(false);
 $('#liveRefresh').onclick = () => loadLive();
 $('#liveTabs').onclick = (e) => {
